@@ -1371,3 +1371,33 @@ class TestPrivateCloudChunkSizing:
         delay = 1.0  # audio_bytes_trigger_delay_seconds
         threshold = sample_rate * delay * 2
         assert threshold == 16_000
+
+
+class TestPhotoServerSideCacheContract:
+    """Photo ack must mean server-side cache is durable, not just socket-received."""
+
+    def test_photo_processing_ack_happens_after_durable_photo_store(self):
+        router_path = os.path.join(os.path.dirname(__file__), '..', '..', 'routers', 'transcribe.py')
+        with open(router_path, encoding='utf-8') as f:
+            source = f.read()
+
+        start = source.index('async def process_photo')
+        end = source.index('async def handle_image_chunk', start)
+        process_photo = source[start:end]
+
+        store_index = process_photo.index('store_conversation_photos')
+        processing_index = process_photo.index('PhotoProcessingEvent')
+        described_index = process_photo.index('PhotoDescribedEvent')
+
+        assert store_index < processing_index < described_index
+
+    def test_meta_wearables_photo_cache_route_is_rest_not_listen_socket(self):
+        router_path = os.path.join(os.path.dirname(__file__), '..', '..', 'routers', 'conversations.py')
+        with open(router_path, encoding='utf-8') as f:
+            source = f.read()
+
+        assert '/v1/meta-wearables/photos/cache' in source
+        assert 'MetaWearablesPhotoCacheRequest' in source
+        assert 'store_conversation_photos' in source
+        assert 'ConversationSource.openglass' in source
+        assert 'ConversationStatus.processing' in source

@@ -1,4 +1,5 @@
 import asyncio
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
 from typing import Optional, List
@@ -32,10 +33,11 @@ from models.conversation import (
 from utils.conversations.factory import deserialize_conversation
 from utils.conversations.render import redact_conversations_for_list
 from utils.conversations.render import conversation_to_dict
-from models.conversation_enums import ConversationStatus, ConversationVisibility
+from models.conversation_enums import ConversationSource, ConversationStatus, ConversationVisibility
 from models.conversation_photo import ConversationPhoto
 from models.geolocation import Geolocation
 from pydantic import BaseModel
+from models.structured import Structured
 from models.transcript_segment import TranscriptSegment
 from models.other import Person
 
@@ -115,6 +117,64 @@ def _enrich_deferred_conversation(uid: str, conversation: dict) -> dict:
 
 class ProcessConversationRequest(BaseModel):
     calendar_meeting_context: Optional[CalendarMeetingContext] = None
+
+
+class MetaWearablesPhotoCacheRequest(BaseModel):
+    base64: str
+    captured_at: Optional[datetime] = None
+    conversation_id: Optional[str] = None
+    device_uuid: Optional[str] = None
+    device_name: Optional[str] = None
+
+
+class MetaWearablesPhotoCacheResponse(BaseModel):
+    conversation_id: str
+    photo_id: str
+
+
+@router.post('/v1/meta-wearables/photos/cache', response_model=MetaWearablesPhotoCacheResponse, tags=['conversations'])
+def cache_meta_wearables_photo(
+    request: MetaWearablesPhotoCacheRequest,
+    uid: str = Depends(auth.with_rate_limit(auth.get_current_user_uid, "meta-wearables:photos-cache")),
+):
+    captured_at = request.captured_at or datetime.now(timezone.utc)
+    conversation_id = request.conversation_id or str(uuid.uuid4())
+    existing = conversations_db.get_conversation(uid, conversation_id) if request.conversation_id else None
+
+    if not existing:
+        conversation = Conversation(
+            id=conversation_id,
+            created_at=captured_at,
+            started_at=captured_at,
+            finished_at=captured_at,
+            structured=Structured(),
+            transcript_segments=[],
+            photos=[],
+            status=ConversationStatus.processing,
+            source=ConversationSource.openglass,
+            external_data={
+                'meta_wearables': {
+                    'device_uuid': request.device_uuid,
+                    'device_name': request.device_name,
+                    'cache_only': True,
+                }
+            },
+        )
+        conversations_db.upsert_conversation(uid, conversation.dict())
+    else:
+        conversations_db.update_conversation(
+            uid,
+            conversation_id,
+            {
+                'finished_at': captured_at,
+                'source': ConversationSource.openglass,
+            },
+        )
+
+    photo_id = str(uuid.uuid4())
+    photo = ConversationPhoto(id=photo_id, base64=request.base64, created_at=captured_at, discarded=False)
+    conversations_db.store_conversation_photos(uid, conversation_id, [photo])
+    return MetaWearablesPhotoCacheResponse(conversation_id=conversation_id, photo_id=photo_id)
 
 
 @router.post("/v1/conversations", response_model=CreateConversationResponse, tags=['conversations'])

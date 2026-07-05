@@ -1900,6 +1900,30 @@ async def _stream_handler(
         from utils.llm.openglass import describe_image
 
         photo_id = str(uuid.uuid4())
+        cached_photo = ConversationPhoto(id=photo_id, base64=image_b64, discarded=False)
+        if not session.current_conversation_id:
+            logger.warning(f"Skipping photo upload without active conversation {uid} {session_id}")
+            return
+
+        try:
+            await run_blocking(
+                db_executor,
+                conversations_db.store_conversation_photos,
+                uid,
+                session.current_conversation_id,
+                [cached_photo],
+            )
+            await run_blocking(
+                db_executor,
+                conversations_db.update_conversation,
+                uid,
+                session.current_conversation_id,
+                {'source': ConversationSource.openglass},
+            )
+        except Exception as e:
+            logger.error(f"Error caching image before ack: {e} {uid} {session_id}")
+            return
+
         await send_event_func(PhotoProcessingEvent(temp_id=temp_id, photo_id=photo_id))
 
         try:
@@ -1911,6 +1935,18 @@ async def _stream_handler(
             discarded = True
 
         final_photo = ConversationPhoto(id=photo_id, base64=image_b64, description=description, discarded=discarded)
+        try:
+            await run_blocking(
+                db_executor,
+                conversations_db.store_conversation_photos,
+                uid,
+                session.current_conversation_id,
+                [final_photo],
+            )
+        except Exception as e:
+            logger.error(f"Error updating cached image description: {e} {uid} {session_id}")
+            return
+
         photo_buffer.append(final_photo)
         await send_event_func(PhotoDescribedEvent(photo_id=photo_id, description=description, discarded=discarded))
 
